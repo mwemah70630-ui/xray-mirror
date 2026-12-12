@@ -13,9 +13,7 @@ body{margin:0;background:#05070c;color:var(--ink);font:15px/1.5 ui-sans-serif,sy
 #stage{position:fixed;inset:0;display:grid;place-items:center;background:#05070c}
 video{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
 canvas{display:block;max-width:100%;max-height:100%}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 
-/* ---- start / error screens ---- */
 #gate{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:28px;text-align:center;background:radial-gradient(120% 90% at 50% 0%,#0d1726 0%,#05070c 70%)}
 #gate h1{margin:0 0 6px;font-size:30px;letter-spacing:-.02em;font-weight:700}
 #gate h1 span{color:var(--cy)}
@@ -25,10 +23,13 @@ canvas{display:block;max-width:100%;max-height:100%}
 #gate small{display:block;margin-top:22px;color:#5b6775;font-size:12px;max-width:38ch;line-height:1.6}
 #err{margin-top:20px;color:var(--hot);font-size:13px;max-width:34ch;min-height:0}
 
-/* ---- hud ---- */
-#hud{position:fixed;z-index:20;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom));display:none;gap:8px;flex-wrap:wrap;justify-content:center;background:linear-gradient(to top,rgba(5,7,12,.92),rgba(5,7,12,0))}
-#hud button{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:10px 15px;font:600 12px ui-sans-serif,system-ui;cursor:pointer;backdrop-filter:blur(8px)}
+#hud{position:fixed;z-index:20;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:none;flex-direction:column;gap:9px;align-items:center;background:linear-gradient(to top,rgba(5,7,12,.94),rgba(5,7,12,0))}
+#row{display:flex;gap:7px;flex-wrap:wrap;justify-content:center}
+#hud button{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:9px 14px;font:600 12px ui-sans-serif,system-ui;cursor:pointer;backdrop-filter:blur(8px)}
 #hud button[aria-pressed=true]{background:var(--cy);color:#04141c;border-color:var(--cy)}
+#dimrow{display:flex;align-items:center;gap:10px;width:min(340px,86vw);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 14px;backdrop-filter:blur(8px)}
+#dimrow label{font:600 10px ui-monospace,monospace;letter-spacing:.09em;color:var(--dim);white-space:nowrap}
+#amt{flex:1;accent-color:var(--cy)}
 #fps{position:fixed;z-index:20;top:calc(8px + env(safe-area-inset-top));right:10px;font:600 10px ui-monospace,monospace;color:var(--dim);background:var(--panel);padding:5px 9px;border-radius:999px;display:none;letter-spacing:.06em}
 #load{position:fixed;inset:0;z-index:25;display:none;place-items:center;background:rgba(5,7,12,.9);color:var(--cy);font:600 13px ui-monospace,monospace;letter-spacing:.08em;text-align:center;padding:30px}
 </style>
@@ -44,12 +45,15 @@ canvas{display:block;max-width:100%;max-height:100%}
 <div id="fps">— FPS</div>
 
 <div id="hud">
-  <button id="bLabels" aria-pressed="true">Labels</button>
-  <button id="bMuscle" aria-pressed="true">Muscle</button>
-  <button id="bBone" aria-pressed="true">Bone</button>
-  <button id="bHands" aria-pressed="true">Hands</button>
-  <button id="bFlip">Flip camera</button>
-  <button id="bShot">Snapshot</button>
+  <div id="dimrow"><label for="amt">X-RAY</label><input type="range" id="amt" min="0" max="100" value="82"><label id="amtv">82%</label></div>
+  <div id="row">
+    <button id="bBone" aria-pressed="true">Bone</button>
+    <button id="bMuscle" aria-pressed="true">Muscle</button>
+    <button id="bLabels" aria-pressed="true">Labels</button>
+    <button id="bHands" aria-pressed="true">Hands</button>
+    <button id="bFlip">Flip</button>
+    <button id="bShot">Snapshot</button>
+  </div>
 </div>
 
 <div id="gate">
@@ -65,158 +69,254 @@ const $=id=>document.getElementById(id);
 const V=$('v'), C=$('c'), X=C.getContext('2d');
 
 let face=null, hand=null, running=false, facing='user';
-let showLabels=true, showMuscle=true, showBone=true, showHands=true;
+let showLabels=true, showMuscle=true, showBone=true, showHands=true, amt=0.82;
 let lastT=-1, frames=0, fpsT=performance.now();
 
-/* ---------- geometry helpers ---------- */
+/* ---------- geometry ---------- */
 const P=(l,i,w,h)=>({x:l[i].x*w, y:l[i].y*h});
 const mid=(a,b)=>({x:(a.x+b.x)/2, y:(a.y+b.y)/2});
-const d=(a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
-const add=(a,v,s)=>({x:a.x+v.x*s, y:a.y+v.y*s});
+const dist=(a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
+const go=(a,v,s)=>({x:a.x+v.x*s, y:a.y+v.y*s});
+const lerp=(a,b,t)=>({x:a.x+(b.x-a.x)*t, y:a.y+(b.y-a.y)*t});
 
 function frame(l,w,h){
   const L=P(l,234,w,h), R=P(l,454,w,h), br=P(l,168,w,h), ch=P(l,152,w,h);
-  const wid=d(L,R)||1;
+  const wid=dist(L,R)||1;
   const rot=Math.atan2(R.y-L.y, R.x-L.x);
-  const up={x:Math.sin(rot), y:-Math.cos(rot)};
-  const right={x:Math.cos(rot), y:Math.sin(rot)};
-  return {L,R,br,ch,w:wid,rot,up,right};
+  return {L,R,br,ch,w:wid,rot,
+    up:{x:Math.sin(rot), y:-Math.cos(rot)},
+    right:{x:Math.cos(rot), y:Math.sin(rot)},
+    dome:null};
+}
+/* point on the cranium ellipse, t in radians, s = -1 left / +1 right */
+function domePt(F,t,s,kx,ky){
+  const rx=F.dome.rx*(kx||1), ry=F.dome.ry*(ky||1);
+  return go(go(F.dome.c, F.right, s*rx*Math.cos(t)), F.up, ry*Math.sin(t));
 }
 
-function stroke(col,wd,blur,alpha){
-  X.strokeStyle=col; X.lineWidth=wd; X.shadowColor=col;
-  X.shadowBlur=blur===undefined?10:blur; X.globalAlpha=alpha===undefined?1:alpha;
-  X.lineJoin='round'; X.lineCap='round';
-}
-function poly(pts,close){
+/* ---------- paint helpers ---------- */
+function path(pts,close){
   X.beginPath();
   pts.forEach((p,i)=>i?X.lineTo(p.x,p.y):X.moveTo(p.x,p.y));
   if(close)X.closePath();
-  X.stroke();
 }
-function ell(c,rx,ry,rot){ X.beginPath(); X.ellipse(c.x,c.y,Math.max(rx,.5),Math.max(ry,.5),rot,0,Math.PI*2); X.stroke(); }
+function band(pts,wd,col,a){
+  X.strokeStyle=col; X.lineWidth=wd; X.globalAlpha=a*amt;
+  X.lineJoin='round'; X.lineCap='round'; X.shadowBlur=0;
+  path(pts); X.stroke();
+}
+function edge(pts,wd,col,a,close){
+  X.strokeStyle=col; X.lineWidth=wd; X.globalAlpha=a*amt;
+  X.shadowColor=col; X.shadowBlur=6; X.lineJoin='round'; X.lineCap='round';
+  path(pts,close); X.stroke(); X.shadowBlur=0;
+}
+function fill(pts,style,a,close){
+  X.fillStyle=style; X.globalAlpha=a*amt; X.shadowBlur=0;
+  path(pts,close===undefined?true:close); X.fill();
+}
+function ellPath(c,rx,ry,rot){ X.beginPath(); X.ellipse(c.x,c.y,Math.max(rx,.5),Math.max(ry,.5),rot,0,Math.PI*2); }
+function fillEll(c,rx,ry,rot,style,a){ X.fillStyle=style; X.globalAlpha=a*amt; X.shadowBlur=0; ellPath(c,rx,ry,rot); X.fill(); }
+function edgeEll(c,rx,ry,rot,col,wd,a){
+  X.strokeStyle=col; X.lineWidth=wd; X.globalAlpha=a*amt;
+  X.shadowColor=col; X.shadowBlur=7; ellPath(c,rx,ry,rot); X.stroke(); X.shadowBlur=0;
+}
+function rgrad(c,r0,r1,inner,outer){
+  const g=X.createRadialGradient(c.x,c.y,Math.max(r0,.1),c.x,c.y,Math.max(r1,1));
+  g.addColorStop(0,inner); g.addColorStop(1,outer); return g;
+}
+function lgrad(a,b,c0,c1){
+  const g=X.createLinearGradient(a.x,a.y,b.x,b.y);
+  g.addColorStop(0,c0); g.addColorStop(1,c1); return g;
+}
+/* striated muscle: fill a polygon then rule fibres inside it */
+function muscle(poly,a,b,alpha,fibres){
+  X.save();
+  path(poly); X.clip();
+  fill(poly, lgrad(a,b,'rgba(176,42,38,.92)','rgba(226,96,62,.72)'), alpha);
+  X.globalAlpha=alpha*0.85*amt; X.lineWidth=1.1; X.strokeStyle='rgba(255,164,128,.55)'; X.shadowBlur=0;
+  for(let i=0;i<=fibres;i++){
+    const t=i/fibres;
+    const s=lerp(poly[0],poly[poly.length-1],t);
+    X.beginPath(); X.moveTo(s.x,s.y); X.lineTo(a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t); X.stroke();
+  }
+  X.restore();
+}
 
-/* ---------- anatomy drawing ---------- */
 const JAW=[234,93,132,58,172,136,150,149,176,148,152,377,400,378,379,365,397,288,361,323,454];
 const anchors=[];
+const BONE_F='rgba(196,226,246,.30)', BONE_E='#e4f6ff';
 
-function cranium(l,w,h,F){
-  const c=add(F.br,F.up,F.w*0.24);
-  const rx=F.w*0.53, ry=F.w*0.60;
-  stroke('#9ff0ff',2.2,16,.9); ell(c,rx,ry,F.rot);
-  // sutures
-  stroke('#7fe8ff',1.1,8,.5);
-  const top=add(c,F.up,ry);
-  poly([top, add(c,F.up,ry*0.1)]);
+/* ---------- the head ---------- */
+function setDome(F){
+  F.dome={ c: go(F.br, F.up, F.w*0.23), rx: F.w*0.535, ry: F.w*0.595 };
+}
+
+function maskHead(l,w,h,F){
+  const jaw=JAW.map(i=>P(l,i,w,h));
+  X.globalAlpha=amt*0.88; X.shadowBlur=0;
+  X.fillStyle='#060c14';
   X.beginPath();
-  X.ellipse(add(c,F.up,ry*0.30).x, add(c,F.up,ry*0.30).y, rx*0.92, ry*0.30, F.rot, Math.PI, Math.PI*2);
+  X.ellipse(F.dome.c.x,F.dome.c.y,F.dome.rx,F.dome.ry,F.rot,0,Math.PI*2);
+  X.moveTo(jaw[0].x,jaw[0].y);
+  jaw.forEach(p=>X.lineTo(p.x,p.y));
+  X.closePath(); X.fill('nonzero');
+  X.globalAlpha=amt*0.5; X.strokeStyle='rgba(127,232,255,.5)'; X.lineWidth=1.4;
   X.stroke();
-  // faint inner vault
-  stroke('#7fe8ff',.8,6,.28); ell(c,rx*0.88,ry*0.86,F.rot);
-  anchors.push({t:'Parietal bone', p:add(add(c,F.up,ry*0.72),F.right,-rx*0.42)});
-  anchors.push({t:'Frontal bone',  p:add(add(c,F.up,ry*0.30),F.right, rx*0.38)});
+  X.globalAlpha=1;
+}
+
+function cranium(F){
+  const D=F.dome;
+  fillEll(D.c,D.rx,D.ry,F.rot, rgrad(D.c,D.rx*0.25,D.rx*1.05,'rgba(150,196,226,.10)','rgba(205,235,255,.46)'), 1);
+  edgeEll(D.c,D.rx,D.ry,F.rot,BONE_E,2.4,.95);
+  // sutures
+  const top=domePt(F,Math.PI/2,1);
+  edge([top, go(D.c,F.up,D.ry*0.12)],1.2,'rgba(190,226,248,.75)',.55);
+  X.strokeStyle='rgba(190,226,248,.6)'; X.lineWidth=1.2; X.globalAlpha=.5*amt;
+  X.beginPath();
+  X.ellipse(go(D.c,F.up,D.ry*0.26).x, go(D.c,F.up,D.ry*0.26).y, D.rx*0.93, D.ry*0.33, F.rot, Math.PI, Math.PI*2);
+  X.stroke();
+  // temporal lines
+  [-1,1].forEach(s=>{
+    const pts=[];
+    for(let i=0;i<=8;i++) pts.push(domePt(F, 0.18+ (1.12*i/8), s, .92,.9));
+    edge(pts,1.1,'rgba(180,218,242,.55)',.5);
+  });
+  anchors.push({t:'Parietal bone', p:domePt(F,1.15,-1)});
+  anchors.push({t:'Frontal bone',  p:domePt(F,1.05, 1,.6,.72)});
 }
 
 function orbits(l,w,h,F){
-  [[33,133,'left'],[362,263,'right']].forEach(([a,b],k)=>{
-    const A=P(l,a,w,h), B=P(l,b,w,h), c=mid(A,B), ew=d(A,B);
-    stroke('#bff4ff',1.8,14,.92); ell(c,ew*0.80,ew*0.66,F.rot);
-    stroke('#7fe8ff',.9,7,.4);  ell(c,ew*0.58,ew*0.46,F.rot);
-    if(k===0) anchors.push({t:'Orbital cavity', p:add(c,F.right,-ew*0.8)});
-    if(k===1) anchors.push({t:'Orbicularis oculi', p:add(c,F.right, ew*0.9)});
+  [[33,133,-1],[362,263,1]].forEach(([a,b,s])=>{
+    const A=P(l,a,w,h), B=P(l,b,w,h), c=mid(A,B), ew=dist(A,B);
+    const rx=ew*0.82, ry=ew*0.70;
+    fillEll(c,rx,ry,F.rot,rgrad(c,rx*0.1,rx,'rgba(2,6,11,.96)','rgba(10,24,38,.82)'),1);
+    edgeEll(c,rx,ry,F.rot,BONE_E,2.2,.95);
+    edgeEll(go(c,F.up,ry*0.08),rx*0.74,ry*0.56,F.rot,'rgba(190,226,248,.5)',1,.45);
+    if(s<0) anchors.push({t:'Orbital cavity', p:go(c,F.right,-rx*1.05)});
   });
 }
 
 function nasal(l,w,h,F){
-  const top=P(l,6,w,h), bot=P(l,2,w,h);
-  let lw,rw;
-  try{ lw=P(l,48,w,h); rw=P(l,278,w,h); }catch(e){ return; }
-  stroke('#bff4ff',1.7,12,.9);
+  const top=P(l,6,w,h), bot=P(l,2,w,h), lw=P(l,48,w,h), rw=P(l,278,w,h);
+  X.globalAlpha=amt; X.shadowBlur=0;
+  X.fillStyle=rgrad(bot,1,dist(lw,rw),'rgba(2,6,11,.95)','rgba(10,24,38,.8)');
   X.beginPath();
   X.moveTo(top.x,top.y);
-  X.quadraticCurveTo(lw.x,(lw.y+top.y)/2, lw.x,lw.y);
-  X.quadraticCurveTo(bot.x,bot.y+ (bot.y-top.y)*0.06, rw.x,rw.y);
-  X.quadraticCurveTo(rw.x,(rw.y+top.y)/2, top.x,top.y);
-  X.stroke();
-  stroke('#7fe8ff',1,7,.5); poly([top,bot]);
-  anchors.push({t:'Nasal aperture', p:add(top,F.right,F.w*0.10)});
+  X.quadraticCurveTo(lw.x,(lw.y*2+top.y)/3, lw.x,lw.y);
+  X.quadraticCurveTo(bot.x,bot.y+(bot.y-top.y)*0.07, rw.x,rw.y);
+  X.quadraticCurveTo(rw.x,(rw.y*2+top.y)/3, top.x,top.y);
+  X.closePath(); X.fill();
+  X.strokeStyle=BONE_E; X.lineWidth=1.8; X.shadowColor=BONE_E; X.shadowBlur=6;
+  X.globalAlpha=.9*amt; X.stroke(); X.shadowBlur=0;
+  // nasal bone
+  band([top, go(top,F.up,-F.w*0.02)], F.w*0.055, 'rgba(205,235,255,.34)', .9);
+  anchors.push({t:'Nasal bone', p:go(top,F.right,F.w*0.09)});
 }
 
 function zygo(l,w,h,F){
   [[33,234,-1],[263,454,1]].forEach(([eye,ear,s])=>{
     const A=P(l,eye,w,h), B=P(l,ear,w,h);
-    const ctl=add(mid(A,B),F.up,F.w*0.09);
-    stroke('#bff4ff',2.4,14,.85);
-    X.beginPath(); X.moveTo(A.x,A.y); X.quadraticCurveTo(ctl.x,ctl.y,B.x,B.y); X.stroke();
-    if(s<0) anchors.push({t:'Zygomatic bone', p:ctl});
+    const ctl=go(mid(A,B),F.up,F.w*0.085);
+    const pts=[];
+    for(let i=0;i<=10;i++){
+      const t=i/10, m=1-t;
+      pts.push({x:m*m*A.x+2*m*t*ctl.x+t*t*B.x, y:m*m*A.y+2*m*t*ctl.y+t*t*B.y});
+    }
+    band(pts, F.w*0.062, 'rgba(205,235,255,.40)', .95);
+    edge(pts, 1.6, BONE_E, .8);
+    if(s<0) anchors.push({t:'Zygomatic arch', p:ctl});
   });
+}
+
+function maxilla(l,w,h,F){
+  const nb=P(l,2,w,h), ul=P(l,0,w,h), Lc=P(l,61,w,h), Rc=P(l,291,w,h);
+  const poly=[go(Lc,F.up,F.w*0.03), go(nb,F.right,-F.w*0.10), nb, go(nb,F.right,F.w*0.10), go(Rc,F.up,F.w*0.03), go(Rc,F.up,-F.w*0.02), go(ul,F.up,-F.w*0.01), go(Lc,F.up,-F.w*0.02)];
+  fill(poly, lgrad(nb,ul,'rgba(205,235,255,.42)','rgba(170,208,236,.26)'), .95);
+  edge(poly,1.4,'rgba(214,240,255,.8)',.6,true);
 }
 
 function mandible(l,w,h,F){
   const pts=JAW.map(i=>P(l,i,w,h));
-  stroke('#9ff0ff',2.6,16,.92); poly(pts);
-  // ramus
-  [[0,234],[pts.length-1,454]].forEach(([idx,earI])=>{
-    const a=pts[idx], up=add(a,F.up,F.w*0.26);
-    stroke('#9ff0ff',2,12,.7); poly([a,up]);
+  band(pts, F.w*0.075, 'rgba(198,230,250,.36)', .95);
+  edge(pts, 2.0, BONE_E, .9);
+  [[pts[2],-1],[pts[pts.length-3],1]].forEach(([a,s])=>{
+    const up=go(a,F.up,F.w*0.28);
+    band([a,up], F.w*0.050,'rgba(198,230,250,.33)',.9);
+    edge([a,up],1.5,BONE_E,.7);
   });
-  anchors.push({t:'Mandible', p:add(P(l,152,w,h),F.up,-F.w*0.04)});
+  anchors.push({t:'Mandible', p:go(P(l,152,w,h),F.up,-F.w*0.05)});
 }
 
 function teeth(l,w,h,F){
   const Lc=P(l,61,w,h), Rc=P(l,291,w,h), up=P(l,0,w,h), lo=P(l,17,w,h);
-  const rowY=(ctl,t)=>{
-    const a=Lc,b=Rc, mt=1-t;
-    return {x:mt*mt*a.x+2*mt*t*ctl.x+t*t*b.x, y:mt*mt*a.y+2*mt*t*ctl.y+t*t*b.y};
-  };
-  const gum=F.w*0.030;
+  const q=(ctl,t)=>{const m=1-t;return{x:m*m*Lc.x+2*m*t*ctl.x+t*t*Rc.x, y:m*m*Lc.y+2*m*t*ctl.y+t*t*Rc.y};};
+  const th=F.w*0.040;
   [[up,-1],[lo,1]].forEach(([ctl,dir])=>{
-    stroke('#dff9ff',1.3,8,.8);
-    for(let i=1;i<=9;i++){
-      const t=i/10, p=rowY(ctl,t);
-      const a=add(p,F.up,dir*gum*0.1), b=add(p,F.up,-dir*gum);
-      poly([a,b]);
+    for(let i=0;i<10;i++){
+      const t0=0.06+0.88*(i/10)+0.012, t1=0.06+0.88*((i+1)/10)-0.012;
+      const a=q(ctl,t0), b=q(ctl,t1);
+      const poly=[go(a,F.up,dir*th*0.12), go(b,F.up,dir*th*0.12), go(b,F.up,-dir*th), go(a,F.up,-dir*th)];
+      fill(poly,'rgba(236,250,255,.72)',.95);
+      edge(poly,.8,'rgba(255,255,255,.75)',.45,true);
     }
-    const s=rowY(ctl,0.08), e=rowY(ctl,0.92);
-    stroke('#dff9ff',1.1,7,.55);
-    X.beginPath(); X.moveTo(s.x,s.y);
-    X.quadraticCurveTo(add(ctl,F.up,-dir*gum).x, add(ctl,F.up,-dir*gum).y, e.x,e.y); X.stroke();
   });
-  anchors.push({t:'Maxilla · teeth', p:add(Rc,F.right,F.w*0.06)});
+  anchors.push({t:'Maxilla · teeth', p:go(Rc,F.right,F.w*0.07)});
 }
 
 function muscles(l,w,h,F){
-  // temporalis fans
+  // frontalis
+  const bl=P(l,70,w,h), brw=P(l,300,w,h);
+  const fTop=[domePt(F,1.32,-1,.78,.82), domePt(F,1.57,1,.1,.9), domePt(F,1.32,1,.78,.82)];
+  muscle([bl, ...fTop, brw], bl, brw, .40, 9);
+  anchors.push({t:'Frontalis', p:fTop[1]});
+
+  // temporalis
   [[33,234,-1],[263,454,1]].forEach(([eye,ear,s])=>{
     const A=P(l,eye,w,h), B=P(l,ear,w,h);
-    const base=mid(A,B);
-    stroke('#ff9d4d',1,9,.42);
-    for(let i=0;i<7;i++){
-      const t=i/6;
-      const top=add(add(B,F.up,F.w*(0.30+0.16*Math.sin(t*Math.PI))), F.right, s*F.w*(0.02-0.14*t));
-      poly([add(base,F.right,s*F.w*0.02), top]);
-    }
-    if(s<0) anchors.push({t:'Temporalis', p:add(B,F.up,F.w*0.34)});
+    const ins=go(mid(A,B),F.up,-F.w*0.02);
+    const arc=[];
+    for(let i=0;i<=6;i++) arc.push(domePt(F, 0.22+0.92*(i/6), s, .9,.88));
+    muscle([ins, ...arc], arc[0], arc[arc.length-1], .46, 8);
+    if(s<0) anchors.push({t:'Temporalis', p:arc[3]});
   });
+
   // masseter
-  [[234,172,-1],[454,397,1]].forEach(([ear,ang,s])=>{
-    const A=P(l,ear,w,h), B=P(l,ang,w,h);
-    stroke('#ff9d4d',1,9,.4);
-    for(let i=0;i<5;i++){
-      const t=i/4;
-      poly([add(A,F.right,s*F.w*(-0.02+0.07*t)), add(B,F.right,s*F.w*(0.02-0.05*t))]);
-    }
+  [[234,172,136,-1],[454,397,365,1]].forEach(([ear,ang,low,s])=>{
+    const A=P(l,ear,w,h), B=P(l,ang,w,h), Cc=P(l,low,w,h);
+    const poly=[go(A,F.up,-F.w*0.02), go(A,F.right,s*F.w*0.01), B, Cc, go(Cc,F.up,F.w*0.10)];
+    muscle(poly, A, Cc, .50, 7);
     if(s>0) anchors.push({t:'Masseter', p:mid(A,B)});
   });
-  // orbicularis oris
-  const Lc=P(l,61,w,h), Rc=P(l,291,w,h), mc=mid(Lc,Rc);
-  stroke('#ff9d4d',1.2,10,.45);
-  ell(mc, d(Lc,Rc)*0.62, d(Lc,Rc)*0.34, F.rot);
-  anchors.push({t:'Orbicularis oris', p:add(mc,F.up,-F.w*0.10)});
+
+  // orbicularis oris — filled ring
+  const Lc=P(l,61,w,h), Rc=P(l,291,w,h), mc=mid(Lc,Rc), mw=dist(Lc,Rc);
+  X.save();
+  X.globalAlpha=.46*amt; X.shadowBlur=0;
+  X.fillStyle=rgrad(mc,mw*0.34,mw*0.7,'rgba(226,96,62,0)','rgba(196,52,44,.95)');
+  X.beginPath();
+  X.ellipse(mc.x,mc.y,mw*0.66,mw*0.40,F.rot,0,Math.PI*2);
+  X.ellipse(mc.x,mc.y,mw*0.34,mw*0.17,F.rot,0,Math.PI*2);
+  X.fill('evenodd'); X.restore();
+  anchors.push({t:'Orbicularis oris', p:go(mc,F.up,-F.w*0.13)});
+
+  // orbicularis oculi
+  [[33,133],[362,263]].forEach(([a,b],k)=>{
+    const A=P(l,a,w,h), B=P(l,b,w,h), c=mid(A,B), ew=dist(A,B);
+    X.save(); X.globalAlpha=.34*amt; X.shadowBlur=0;
+    X.fillStyle='rgba(206,70,52,.85)';
+    X.beginPath();
+    X.ellipse(c.x,c.y,ew*0.96,ew*0.80,F.rot,0,Math.PI*2);
+    X.ellipse(c.x,c.y,ew*0.60,ew*0.46,F.rot,0,Math.PI*2);
+    X.fill('evenodd'); X.restore();
+    if(k===1) anchors.push({t:'Orbicularis oculi', p:go(c,F.right,ew*1.0)});
+  });
+
   // zygomaticus major
   [[234,61,-1],[454,291,1]].forEach(([a,b])=>{
-    stroke('#ff9d4d',1.2,9,.45);
-    poly([add(P(l,a,w,h),F.up,F.w*0.04), P(l,b,w,h)]);
+    const A=go(P(l,a,w,h),F.up,F.w*0.03), B=P(l,b,w,h);
+    const n={x:F.up.x*F.w*0.022, y:F.up.y*F.w*0.022};
+    muscle([{x:A.x+n.x,y:A.y+n.y},{x:B.x+n.x,y:B.y+n.y},{x:B.x-n.x,y:B.y-n.y},{x:A.x-n.x,y:A.y-n.y}], A, B, .48, 3);
   });
 }
 
@@ -224,75 +324,74 @@ const HB=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[
           [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 function drawHand(l,w,h){
   const p=i=>({x:l[i].x*w, y:l[i].y*h});
-  stroke('#bff4ff',2.2,14,.9);
-  HB.forEach(([a,b])=>poly([p(a),p(b)]));
-  stroke('#dff9ff',1,9,.95);
-  for(let i=0;i<l.length;i++){ const q=p(i); X.beginPath(); X.arc(q.x,q.y,2.6,0,6.2832); X.stroke(); }
+  const sc=dist(p(0),p(9))||20;
+  HB.forEach(([a,b])=>band([p(a),p(b)], sc*0.14, 'rgba(205,235,255,.42)', .95));
+  HB.forEach(([a,b])=>edge([p(a),p(b)], 1.4, BONE_E, .85));
+  X.globalAlpha=.95*amt; X.fillStyle='rgba(236,250,255,.85)';
+  for(let i=0;i<l.length;i++){ const q=p(i); X.beginPath(); X.arc(q.x,q.y,sc*0.07,0,6.2832); X.fill(); }
 }
 
-function reticle(F,w,h){
-  stroke('#7fe8ff',1,8,.30);
-  const c=add(F.br,F.up,F.w*0.10), r=F.w*0.95;
-  X.beginPath(); X.arc(c.x,c.y,r,0,6.2832); X.stroke();
-  stroke('#7fe8ff',2,10,.6);
-  [[0,.12],[.5,.12],[.25,.08],[.75,.08]].forEach(([s,len])=>{
+function reticle(F){
+  const c=go(F.br,F.up,F.w*0.10), r=F.w*1.02;
+  X.strokeStyle='rgba(127,232,255,.45)'; X.lineWidth=1.6; X.globalAlpha=.5*amt;
+  X.shadowColor='#7fe8ff'; X.shadowBlur=6;
+  [[0,.1],[.5,.1],[.25,.06],[.75,.06]].forEach(([s,len])=>{
     X.beginPath(); X.arc(c.x,c.y,r,s*6.2832,(s+len)*6.2832); X.stroke();
   });
+  X.shadowBlur=0;
 }
 
 function labels(w,h){
   if(!anchors.length) return;
   const left=[], right=[];
   anchors.forEach(a=>(a.p.x<w/2?left:right).push(a));
-  X.shadowBlur=6; X.globalAlpha=1;
   [[left,-1],[right,1]].forEach(([set,s])=>{
     set.sort((a,b)=>a.p.y-b.p.y);
-    const colX = s<0 ? Math.max(12, w*0.035) : Math.min(w-12, w*0.965);
-    const step=Math.min(26, (h*0.74)/Math.max(set.length,1));
-    let y=h*0.17;
+    const colX = s<0 ? Math.max(14, w*0.035) : Math.min(w-14, w*0.965);
+    const step=Math.min(27, (h*0.72)/Math.max(set.length,1));
+    let y=h*0.16;
     set.forEach(a=>{
-      X.strokeStyle='rgba(127,232,255,.55)'; X.lineWidth=1; X.shadowColor='#7fe8ff';
+      X.globalAlpha=.85; X.strokeStyle='rgba(127,232,255,.5)'; X.lineWidth=1;
+      X.shadowColor='#7fe8ff'; X.shadowBlur=4;
       X.beginPath(); X.moveTo(a.p.x,a.p.y);
-      X.lineTo(colX + s*-14, y-4); X.lineTo(colX, y-4); X.stroke();
-      X.fillStyle='#dff9ff'; X.shadowColor='rgba(0,0,0,.9)'; X.shadowBlur=4;
+      X.lineTo(colX + s*-16, y-4); X.lineTo(colX, y-4); X.stroke();
+      X.globalAlpha=1; X.fillStyle='#e6f7ff'; X.shadowColor='rgba(0,0,0,.95)'; X.shadowBlur=4;
       X.font='600 11px ui-monospace,monospace';
       X.textAlign = s<0 ? 'left':'right';
       X.fillText(a.t, colX, y);
-      X.shadowBlur=6; X.shadowColor='#7fe8ff';
       y+=step;
     });
   });
+  X.shadowBlur=0; X.globalAlpha=1;
 }
 
-/* ---------- main loop ---------- */
+/* ---------- loop ---------- */
 function draw(){
   if(!running) return;
   requestAnimationFrame(draw);
-  if(V.readyState<2) return;
-  if(V.currentTime===lastT) return;
+  if(V.readyState<2 || V.currentTime===lastT) return;
   lastT=V.currentTime;
-
   const w=V.videoWidth, h=V.videoHeight;
   if(!w||!h) return;
   if(C.width!==w||C.height!==h){ C.width=w; C.height=h; fit(); }
 
   X.save();
   if(facing==='user'){ X.translate(w,0); X.scale(-1,1); }
-  X.globalAlpha=1; X.shadowBlur=0;
+  X.globalAlpha=1; X.shadowBlur=0; X.globalCompositeOperation='source-over';
   X.drawImage(V,0,0,w,h);
 
   const t=performance.now();
   anchors.length=0;
-
   let fr=null;
   try{ fr=face?face.detectForVideo(V,t):null; }catch(e){}
-  X.globalCompositeOperation='lighter';
+
   if(fr&&fr.faceLandmarks&&fr.faceLandmarks.length){
     for(const l of fr.faceLandmarks){
-      const F=frame(l,w,h);
-      reticle(F,w,h);
-      if(showBone){ cranium(l,w,h,F); orbits(l,w,h,F); nasal(l,w,h,F); zygo(l,w,h,F); mandible(l,w,h,F); teeth(l,w,h,F); }
+      const F=frame(l,w,h); setDome(F);
+      maskHead(l,w,h,F);
+      reticle(F);
       if(showMuscle) muscles(l,w,h,F);
+      if(showBone){ cranium(F); zygo(l,w,h,F); orbits(l,w,h,F); nasal(l,w,h,F); maxilla(l,w,h,F); mandible(l,w,h,F); teeth(l,w,h,F); }
     }
   }
   if(showHands&&hand){
@@ -300,17 +399,14 @@ function draw(){
     try{ hr=hand.detectForVideo(V,t); }catch(e){}
     if(hr&&hr.landmarks) for(const l of hr.landmarks) drawHand(l,w,h);
   }
-  X.globalCompositeOperation='source-over';
+  X.globalAlpha=1; X.shadowBlur=0;
   X.restore();
 
   if(showLabels){
-    X.save();
-    const pts=anchors.map(a=>a.p);
-    if(facing==='user') pts.forEach(p=>{p.x=w-p.x;});
+    if(facing==='user') anchors.forEach(a=>{a.p.x=w-a.p.x;});
     labels(w,h);
-    X.restore();
   }
-  X.shadowBlur=0; X.globalAlpha=1;
+  X.globalAlpha=1; X.shadowBlur=0;
 
   frames++;
   if(t-fpsT>800){ $('fps').textContent=Math.round(frames*1000/(t-fpsT))+' FPS'; frames=0; fpsT=t; }
@@ -324,11 +420,11 @@ addEventListener('resize',fit);
 
 /* ---------- startup ---------- */
 async function start(){
-  const go=$('go'), err=$('err');
-  err.textContent=''; go.disabled=true; go.textContent='Starting…';
+  const g=$('go'), err=$('err');
+  err.textContent=''; g.disabled=true; g.textContent='Starting…';
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
     err.textContent='This browser gives the page no camera access. Open it in Chrome or Safari over https://.';
-    go.disabled=false; go.textContent='Start camera'; return;
+    g.disabled=false; g.textContent='Start camera'; return;
   }
   let stream;
   try{
@@ -337,7 +433,7 @@ async function start(){
     err.textContent = e&&e.name==='NotAllowedError'
       ? 'Camera permission was denied. Allow it in the padlock menu next to the address bar, then tap Start again.'
       : 'Could not open the camera ('+(e&&e.name||'unknown')+'). Make sure the page is on https:// and nothing else is using the camera.';
-    go.disabled=false; go.textContent='Start camera'; return;
+    g.disabled=false; g.textContent='Start camera'; return;
   }
   V.srcObject=stream;
   await V.play().catch(()=>{});
@@ -349,14 +445,12 @@ async function start(){
     const fs=await FilesetResolver.forVisionTasks(mod+'/wasm');
     const FM='https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
     const HM='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-    const mk=async(K,url,extra,dele)=>K.createFromOptions(fs,
-      Object.assign({baseOptions:{modelAssetPath:url,delegate:dele},runningMode:'VIDEO'},extra));
+    const mk=(K,url,extra,dl)=>K.createFromOptions(fs,
+      Object.assign({baseOptions:{modelAssetPath:url,delegate:dl},runningMode:'VIDEO'},extra));
     try{ face=await mk(FaceLandmarker,FM,{numFaces:1,outputFaceBlendshapes:false},'GPU'); }
     catch(e){ face=await mk(FaceLandmarker,FM,{numFaces:1,outputFaceBlendshapes:false},'CPU'); }
     try{ hand=await mk(HandLandmarker,HM,{numHands:2},'GPU'); }
-    catch(e){
-      try{ hand=await mk(HandLandmarker,HM,{numHands:2},'CPU'); }catch(e2){ hand=null; }
-    }
+    catch(e){ try{ hand=await mk(HandLandmarker,HM,{numHands:2},'CPU'); }catch(e2){ hand=null; } }
   }catch(e){
     $('load').textContent='Could not load the tracking models. Check your connection and reload.';
     return;
@@ -366,7 +460,6 @@ async function start(){
   $('fps').style.display='block';
   running=true; draw();
 }
-
 $('go').addEventListener('click',start);
 
 function tog(id,get,set){
@@ -376,6 +469,8 @@ tog('bLabels',()=>showLabels,v=>showLabels=v);
 tog('bMuscle',()=>showMuscle,v=>showMuscle=v);
 tog('bBone',  ()=>showBone,  v=>showBone=v);
 tog('bHands', ()=>showHands, v=>showHands=v);
+
+$('amt').addEventListener('input',function(){ amt=this.value/100; $('amtv').textContent=this.value+'%'; });
 
 $('bFlip').addEventListener('click',async()=>{
   facing = facing==='user' ? 'environment' : 'user';
